@@ -247,16 +247,80 @@ def _make_connection(client: TestClient, project_id: str) -> str:
     return connection_id
 
 
+def test_import_nested_sheet_keeps_sibling_fields(
+    client: TestClient, project_id: str
+) -> None:
+    sheet = {
+        "character": {"name": "Кот", "level": 2, "abilities": {"str": 14}},
+        "stats": {"str": 9},
+        "skills": {"ловкость рук": {"isProf": 1}},
+        "vitality": {"ac": {"value": 16}},
+    }
+    connection_id = _make_connection(client, project_id)
+    result = client.post(
+        f"/api/projects/{project_id}/connections/{connection_id}/import",
+        json={"payload": {"raw_json": json.dumps(sheet)}},
+    ).json()
+    entity_id = result["items"][0]["entity_id"]
+    member = client.get(f"/api/projects/{project_id}/entities/{entity_id}").json()
+    assert member["title"] == "Кот"
+    fields = {f["key"]: (f["label"], f["value"]) for f in member["fields"]}
+    assert fields == {
+        "level": (None, 2),
+        "str": (None, 14),
+        "prof_ловкость_рук": ("Ловкость рук", True),
+        "ac": (None, 16),
+    }
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_import_skill_labels_in_sheet_envelopes(
+    client: TestClient, project_id: str, native: bool
+) -> None:
+    sheet = {
+        "name": {"value": "Кот"} if native else "Кот",
+        "skills": {
+            "следопыт": {"isProf": 0},
+            "Следопыт": {"isProf": 2},
+            "élan / 夜": {"isProf": 1},
+            "": {"isProf": "unknown"},
+            "invalid": None,
+        },
+        "saves": {"dex": {"isProf": True}},
+    }
+    envelope = (
+        {"jsonType": "character", "version": "2", "data": json.dumps(sheet)}
+        if native
+        else {"character": sheet, "version": 2}
+    )
+    connection_id = _make_connection(client, project_id)
+    result = client.post(
+        f"/api/projects/{project_id}/connections/{connection_id}/import",
+        json={"payload": {"raw_json": json.dumps(envelope)}},
+    ).json()
+    entity_id = result["items"][0]["entity_id"]
+    member = client.get(f"/api/projects/{project_id}/entities/{entity_id}").json()
+    fields = {f["key"]: (f["label"], f["value"]) for f in member["fields"]}
+    assert fields == {
+        "prof_следопыт": ("Следопыт", False),
+        "prof_Следопыт": ("Следопыт", True),
+        "prof_élan_/_夜": ("Élan / 夜", True),
+        "prof_": (None, False),
+        "prof_save_dex": (None, True),
+    }
+
+
 def test_import_from_raw_json_creates_party_member(
     client: TestClient, project_id: str
 ) -> None:
     connection_id = _make_connection(client, project_id)
     url = f"/api/projects/{project_id}/connections/{connection_id}/import"
+    sheet = dict(FLAT_SHEET, skills={"скрытность": {"isProf": 0}})
     result = client.post(
         url,
         json={
             "payload": {
-                "raw_json": json.dumps(FLAT_SHEET),
+                "raw_json": json.dumps(sheet),
                 "share_url": SHARE_URL,
             }
         },
@@ -268,20 +332,29 @@ def test_import_from_raw_json_creates_party_member(
     assert member["title"] == "Талия Ветрокрылая"
     sheet_url = next(f for f in member["fields"] if f["key"] == "character_sheet_url")
     assert sheet_url["value"] == SHARE_URL
+    skill = next(f for f in member["fields"] if f["key"] == "prof_скрытность")
+    assert skill["value"] is False
 
     # Re-import (refresh): updates the same entity via provenance, and DM's
     # extra fields survive while sheet facts are overwritten (LWW per key).
-    client.put(
+    dm_note = {
+        "key": "dm_note",
+        "label": "Скрытность",
+        "field_type": "text",
+        "value": "cursed",
+        "show_on_card": True,
+        "visible_to_players": True,
+    }
+    saved = client.put(
         f"/api/projects/{project_id}/entities/{member['id']}",
         json={
             "type": "party_member",
             "title": member["title"],
-            "fields": [
-                {"key": "dm_secret", "field_type": "text", "value": "cursed"},
-            ],
+            "fields": [*member["fields"], dm_note],
         },
     )
-    refreshed_sheet = dict(FLAT_SHEET, level=6)
+    assert saved.status_code == 200
+    refreshed_sheet = dict(sheet, level=6, skills={"скрытность": {"isProf": 1}})
     again = client.post(
         url,
         json={
@@ -296,7 +369,9 @@ def test_import_from_raw_json_creates_party_member(
     updated = client.get(f"/api/projects/{project_id}/entities/{member['id']}").json()
     by_key = {f["key"]: f for f in updated["fields"]}
     assert by_key["level"]["value"] == 6
-    assert by_key["dm_secret"]["value"] == "cursed"
+    assert by_key["prof_скрытность"]["value"] is True
+    assert by_key["prof_скрытность"]["label"] == "Скрытность"
+    assert by_key["dm_note"] == dm_note
 
 
 def test_import_with_invalid_payload_is_422(

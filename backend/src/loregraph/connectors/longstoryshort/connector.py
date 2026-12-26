@@ -70,6 +70,7 @@ _CANDIDATE_ENDPOINTS = (
 )
 _REQUEST_TIMEOUT_S = 10.0
 _LIVE_CHUNK_LIMIT = 5
+_ABILITY_SECTIONS = ("stats", "abilities", "scores")
 
 
 class LssConfig(BaseModel):
@@ -396,6 +397,19 @@ def _parse_characters(raw: str) -> list[dict[str, Any]]:
             if nested:
                 return nested
         elif isinstance(inner, dict):
+            if wrapper_key == "character":
+                # In a nested sheet, character holds the identity and the
+                # other sections sit alongside it. A full sheet inside a
+                # character envelope already has its own sections.
+                for key in ("skills", "saves", "vitality"):
+                    if key in data:
+                        inner.setdefault(key, data[key])
+                # The parser uses only the first available ability container.
+                if not any(isinstance(inner.get(k), dict) for k in _ABILITY_SECTIONS):
+                    for key in _ABILITY_SECTIONS:
+                        if isinstance(data.get(key), dict):
+                            inner[key] = data[key]
+                            break
             return [inner]
     return [data]
 
