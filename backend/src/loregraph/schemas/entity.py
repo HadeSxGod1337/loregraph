@@ -23,6 +23,10 @@ class AttachmentRef(BaseModel):
 
 class EntityFieldIn(BaseModel):
     key: str
+    # Optional display name entered by the DM or imported from a sheet.
+    # It lives in the fields JSON. Old rows read back as None, and the
+    # field key stays stable when the display name changes.
+    label: str | None = None
     field_type: FieldType
     value: Any
     show_on_card: bool = False
@@ -95,10 +99,10 @@ class EntityPatch(BaseModel):
     cannot see. `EntityUpdate` from such a caller silently dropped every one
     of those; a patch structurally cannot.
 
-    `set_fields` is an upsert by key: a key that exists is overwritten
-    (keeping its per-field flags unless the patch carries new ones), a key
-    that doesn't is appended. Removing something is only ever explicit, via
-    `remove_field_keys` — omission never deletes.
+    `set_fields` appends new keys and updates the type and value of existing
+    keys. Existing fields always keep their visibility flags. They keep their
+    label unless the patch explicitly supplies one, including null or an
+    empty string. Only `remove_field_keys` deletes fields.
     """
 
     type: str | None = None

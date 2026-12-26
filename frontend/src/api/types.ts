@@ -35,6 +35,9 @@ export type FieldValue =
 
 export interface EntityField {
   key: string;
+  /** Optional display name entered by the DM or imported from a sheet.
+   * The key remains the field identifier even when the label changes. */
+  label?: string | null;
   field_type: FieldType;
   value: FieldValue;
   show_on_card: boolean;

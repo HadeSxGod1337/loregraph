@@ -1,4 +1,5 @@
 import type { Entity } from "../../api/types";
+import { fieldLabelFor } from "../../lib/fieldLabels";
 import type { PreviewField } from "./EntityNode";
 
 const MAX_PREVIEW_FIELDS = 3;
@@ -12,6 +13,7 @@ export function getPreviewFields(entity: Entity): PreviewField[] {
     .slice(0, MAX_PREVIEW_FIELDS)
     .map((f) => ({
       key: f.key,
+      label: fieldLabelFor(f),
       value: f.field_type === "tag" ? (f.value as string[]).join(", ") : String(f.value),
     }));
 }

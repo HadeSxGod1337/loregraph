@@ -30,6 +30,7 @@ from loregraph.schemas.entity import (
     EntityCreate,
     EntityFieldIn,
     EntityOut,
+    EntityPatch,
     EntityUpdate,
     FieldType,
 )
@@ -201,26 +202,27 @@ async def update_entity(
     field you want to keep. Omitted arguments leave that part unchanged."""
     async with await get_session() as session:
         service = entity_service(session)
+        if fields is None:
+            entity = await service.patch(
+                project_id,
+                entity_id,
+                EntityPatch(title=title or None, type=entity_type or None),
+            )
+            return entity.model_dump(mode="json")
+
         current = await service.get_in_project(project_id, entity_id)
-        field_models = (
-            [
-                EntityFieldIn(key=key, field_type=FieldType.TEXT, value=value)
-                for key, value in fields.items()
-            ]
-            if fields is not None
-            else [
-                EntityFieldIn(
-                    key=field.key, field_type=field.field_type, value=field.value
-                )
-                for field in current.fields
-            ]
-        )
+        field_models = [
+            EntityFieldIn(key=key, field_type=FieldType.TEXT, value=value)
+            for key, value in fields.items()
+        ]
         entity = await service.update(
             project_id,
             entity_id,
             EntityUpdate(
                 type=entity_type or current.type,
                 title=title or current.title,
+                # A full replacement consists only of text fields. As before,
+                # detach the old sheet, whose widgets may expect other types.
                 fields=field_models,
             ),
         )

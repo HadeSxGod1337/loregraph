@@ -165,6 +165,7 @@ export function SheetModal({ entity, template, onClose }: SheetModalProps) {
             fieldDefs={template.field_defs}
             mode={editing ? "fill" : "full"}
             onFieldChange={editing ? handleFieldChange : undefined}
+            onExtraFieldsChange={editing ? setFields : undefined}
           />
           {template.external_embed && (
             <ExternalSheetEmbed

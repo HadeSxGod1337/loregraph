@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type {
@@ -13,9 +13,10 @@ import type {
   SheetSection,
   TemplateFieldDef,
 } from "../../api/types";
+import { fieldLabelFor } from "../../lib/fieldLabels";
 import { allBlocks } from "./designer/layoutOps";
 import { parseDependencies } from "./widgets/formula";
-import { defaultWidgetForFieldType } from "./widgets/registry";
+import { defaultWidgetForFieldType, WIDGET_META } from "./widgets/registry";
 import { WidgetView, type WidgetContext } from "./widgets/WidgetView";
 
 type SheetMode = "compact" | "full" | "print" | "fill";
@@ -23,9 +24,7 @@ type SheetMode = "compact" | "full" | "print" | "fill";
 interface SheetRendererProps {
   entity: Entity;
   layout: SheetLayout;
-  /** The template's own field defs — the only source of human labels
-   * (EntityField carries none, only `key`); also lets the "other fields"
-   * fallback show a real label instead of the raw key. */
+  /** Template labels take precedence over the entity's own field labels. */
   fieldDefs: TemplateFieldDef[];
   mode: SheetMode;
   /** Only meaningful in `fill` mode — renders real inputs bound to field
@@ -38,6 +37,8 @@ interface SheetRendererProps {
    * field the entity does not carry yet (see applyFieldValue) instead of
    * dropping the edit on the floor. */
   onFieldChange?: (key: string, value: FieldValue, fieldType: FieldType) => void;
+  /** Extra rows can edit their own label and may share a key. */
+  onExtraFieldsChange?: (fields: EntityField[]) => void;
 }
 
 /** Renders an entity through a template's sheet layout, built from a flat
@@ -52,6 +53,7 @@ export function SheetRenderer({
   fieldDefs,
   mode,
   onFieldChange,
+  onExtraFieldsChange,
 }: SheetRendererProps) {
   const { t } = useTranslation();
   const byKey = useMemo(() => {
@@ -91,7 +93,9 @@ export function SheetRenderer({
         }
       }
     }
-    return entity.fields.filter((f) => !used.has(f.key));
+    return entity.fields
+      .map((field, index) => ({ field, index }))
+      .filter(({ field }) => !used.has(field.key));
   }, [entity.fields, layout]);
 
   const regions = layout.regions;
@@ -123,22 +127,64 @@ export function SheetRenderer({
             section={{
               title: t("sheet.otherFields"),
               columns: 1,
-              blocks: extras.map((f) => ({
-                widget: defaultWidgetForFieldType(f.field_type),
-                field_key: f.key,
+              blocks: extras.map(({ field }) => ({
+                widget: defaultWidgetForFieldType(field.field_type),
+                field_key: field.key,
                 formula: null,
-                label: defsByKey.get(f.key)?.label ?? f.key,
                 colspan: 1,
                 config: {},
               })),
             }}
             compact
+            renderBlock={(block, i) => {
+              // LSS can map two skill names to one key. An extra row still
+              // represents one specific stored field, including during edits.
+              const { field, index } = extras[i];
+              const update = (next: EntityField) =>
+                onExtraFieldsChange?.(entity.fields.map((f, j) => j === index ? next : f));
+              const widget = renderWidget(block, {
+                ...sectionProps,
+                byKey: new Map([[field.key, field]]),
+                onFieldChange: onExtraFieldsChange
+                  ? (_, value) => update({ ...field, value })
+                  : onFieldChange,
+              });
+              if (!onExtraFieldsChange || defsByKey.get(field.key)?.label?.trim()) return widget;
+              return (
+                <>
+                  <label>
+                    {t("fields.label")} ({field.key})
+                    <input
+                      className="sheet-input"
+                      value={field.label ?? ""}
+                      placeholder={fieldLabelFor({ key: field.key })}
+                      onChange={(e) => {
+                        const label = e.target.value;
+                        update({ ...field, label: label.trim() ? label : null });
+                      }}
+                    />
+                  </label>
+                  {widget}
+                </>
+              );
+            }}
             {...sectionProps}
           />
         )}
       </div>
     </div>
   );
+}
+
+function renderWidget(block: SheetBlock, context: WidgetContext) {
+  const key = block.field_key;
+  const meta = WIDGET_META[block.widget];
+  // An explicit empty block label hides the caption, even if the field has one.
+  if (key != null && block.label == null && !meta.decorative && !meta.formulaBound) {
+    const label = fieldLabelFor(context.byKey.get(key) ?? { key }, context.defsByKey);
+    return <WidgetView block={{ ...block, label }} {...context} />;
+  }
+  return <WidgetView block={block} {...context} />;
 }
 
 function HeaderBand({
@@ -152,7 +198,7 @@ function HeaderBand({
     <div className="sheet-headerband">
       {portrait && (
         <div className="sheet-hb-portrait">
-          <WidgetView block={portrait} {...pass} />
+          {renderWidget(portrait, pass)}
         </div>
       )}
       <div className="sheet-hb-identity">
@@ -163,7 +209,7 @@ function HeaderBand({
         <div className="sheet-hb-stats">
           {stats.map((block, i) => (
             <div className="sheet-hb-pill" key={block.id ?? i}>
-              <WidgetView block={block} {...pass} />
+              {renderWidget(block, pass)}
             </div>
           ))}
         </div>
@@ -195,7 +241,7 @@ function RegionView({
         <div className="sheet-band-fields">
           {region.blocks.map((block, i) => (
             <div className="sheet-band-field" key={block.id ?? i}>
-              <WidgetView block={block} {...sectionProps} />
+              {renderWidget(block, sectionProps)}
             </div>
           ))}
         </div>
@@ -312,8 +358,13 @@ function RegionView({
 function SectionView({
   section,
   compact,
+  renderBlock,
   ...pass
-}: WidgetContext & { section: SheetSection; compact: boolean }) {
+}: WidgetContext & {
+  section: SheetSection;
+  compact: boolean;
+  renderBlock?: (block: SheetBlock, index: number) => ReactNode;
+}) {
   // stat_modifier/dots are small square boxes that pack into a dense
   // auto-fill grid; computed rows are full-width label+checkbox+value rows
   // (see .sheet-computed-row) and must NOT be squeezed into that grid — a
@@ -348,7 +399,7 @@ function SectionView({
               className={`sheet-block sheet-block-${block.widget}`}
               style={span > 1 ? { gridColumn: `span ${span}` } : undefined}
             >
-              <WidgetView block={block} {...pass} />
+              {renderBlock ? renderBlock(block, i) : renderWidget(block, pass)}
             </div>
           );
         })}

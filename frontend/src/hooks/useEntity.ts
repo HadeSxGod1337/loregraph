@@ -33,7 +33,10 @@ export function useUpdateEntity(projectId: string, id: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (data: EntityUpdate) => entitiesApi.update(projectId, id, data),
-    onSuccess: () => invalidateEntityCaches(queryClient, projectId, id),
+    onSuccess: (entity) => {
+      queryClient.setQueryData(["entities", "detail", entity.project_id, entity.id], entity);
+      invalidateEntityCaches(queryClient, entity.project_id, entity.id);
+    },
   });
 }
 
@@ -42,7 +45,10 @@ export function useSetEntityPlayerView(projectId: string, id: string) {
   return useMutation({
     mutationFn: (data: EntityPlayerViewUpdate) =>
       entitiesApi.setPlayerView(projectId, id, data),
-    onSuccess: () => invalidateEntityCaches(queryClient, projectId, id),
+    onSuccess: (entity) => {
+      queryClient.setQueryData(["entities", "detail", entity.project_id, entity.id], entity);
+      invalidateEntityCaches(queryClient, entity.project_id, entity.id);
+    },
   });
 }
 
