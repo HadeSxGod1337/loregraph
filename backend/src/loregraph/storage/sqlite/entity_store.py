@@ -109,22 +109,29 @@ class SqliteEntityStore:
             raise EntityNotFoundError(entity_id)
 
         current = [EntityFieldIn.model_validate(f) for f in row.fields]
-        by_key = {field.key: field for field in current}
-        order = [field.key for field in current]
+        # Imported skill names can share a key. Update the last match as
+        # before, but keep earlier fields and their labels in place.
+        last_index = {field.key: i for i, field in enumerate(current)}
 
         for incoming in data.set_fields:
-            existing = by_key.get(incoming.key)
-            if existing is None:
-                order.append(incoming.key)
-                by_key[incoming.key] = incoming
+            index = last_index.get(incoming.key)
+            if index is None:
+                last_index[incoming.key] = len(current)
+                current.append(incoming)
             else:
+                existing = current[index]
                 # Value and type come from the patch; the visibility flags
                 # stay with the entity. A caller editing prose has no opinion
                 # about whether the field shows on the card or is revealed to
                 # players, and defaulting them to False would quietly undo the
                 # game master's own choices on every agent edit.
-                by_key[incoming.key] = incoming.model_copy(
+                current[index] = incoming.model_copy(
                     update={
+                        "label": (
+                            incoming.label
+                            if "label" in incoming.model_fields_set
+                            else existing.label
+                        ),
                         "show_on_card": existing.show_on_card,
                         "visible_to_players": existing.visible_to_players,
                     }
@@ -132,9 +139,9 @@ class SqliteEntityStore:
 
         removed = set(data.remove_field_keys)
         row.fields = [
-            by_key[key].model_dump(mode="json")
-            for key in dict.fromkeys(order)
-            if key not in removed
+            field.model_dump(mode="json")
+            for field in current
+            if field.key not in removed
         ]
         if data.type is not None:
             row.type = data.type

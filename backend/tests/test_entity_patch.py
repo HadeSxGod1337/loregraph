@@ -119,6 +119,82 @@ async def test_patch_keeps_untouched_field_flags(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("label_update", "expected_label"),
+    [
+        ({}, "Навык"),
+        ({"label": None}, None),
+        ({"label": ""}, ""),
+        ({"label": "Талант"}, "Талант"),
+    ],
+)
+async def test_patch_updates_label_only_when_provided(
+    store_and_project: tuple[SqliteEntityStore, str],
+    label_update: dict[str, str | None],
+    expected_label: str | None,
+) -> None:
+    store, project_id = store_and_project
+    field = EntityFieldIn(
+        key="skill",
+        label="Навык",
+        field_type=FieldType.TEXT,
+        value="old",
+        show_on_card=True,
+        visible_to_players=True,
+    )
+    created = await store.create(
+        EntityCreate(type="npc", title="Егор", fields=[field]), project_id
+    )
+    incoming = EntityFieldIn.model_validate(
+        {
+            "key": "skill",
+            "field_type": "text",
+            "value": "new",
+            "show_on_card": False,
+            "visible_to_players": False,
+            **label_update,
+        }
+    )
+
+    patched = await store.patch(created.id, EntityPatch(set_fields=[incoming]))
+
+    updated = patched.fields[0]
+    assert updated.value == "new"
+    assert updated.label == expected_label
+    assert updated.show_on_card is True
+    assert updated.visible_to_players is True
+
+
+@pytest.mark.asyncio
+async def test_patch_preserves_fields_with_the_same_key(
+    store_and_project: tuple[SqliteEntityStore, str],
+) -> None:
+    store, project_id = store_and_project
+    fields = [
+        EntityFieldIn(
+            key="prof_a_b", label=label, field_type=FieldType.BOOLEAN, value=True
+        )
+        for label in ("A b", "A_b")
+    ]
+    created = await store.create(
+        EntityCreate(type="npc", title="Егор", fields=fields), project_id
+    )
+
+    renamed = await store.patch(created.id, EntityPatch(title="Мира"))
+    assert renamed.fields == created.fields
+
+    change = EntityFieldIn(key="prof_a_b", field_type=FieldType.BOOLEAN, value=False)
+    patched = await store.patch(created.id, EntityPatch(set_fields=[change]))
+    assert [(f.label, f.value) for f in patched.fields] == [
+        ("A b", True),
+        ("A_b", False),
+    ]
+
+    removed = await store.patch(created.id, EntityPatch(remove_field_keys=["prof_a_b"]))
+    assert removed.fields == []
+
+
+@pytest.mark.asyncio
 async def test_patch_preserves_attachment_field(
     store_and_project: tuple[SqliteEntityStore, str],
 ) -> None:

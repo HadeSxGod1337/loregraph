@@ -18,7 +18,7 @@ import pytest_asyncio
 
 from loregraph.exceptions import CrossProjectEdgeError, EdgeNotFoundError
 from loregraph.mcp_server import deps, server
-from loregraph.schemas.entity import EntityCreate
+from loregraph.schemas.entity import EntityCreate, EntityFieldIn, FieldType
 from loregraph.schemas.project import ProjectCreate
 from loregraph.storage.sqlite.db import (
     create_engine_for,
@@ -141,11 +141,52 @@ async def test_delete_edge_reports_what_it_removed(mcp_db: None) -> None:
 
 async def test_update_entity_keeps_untouched_parts(mcp_db: None) -> None:
     project_id = await _project()
-    entity_id = await _entity(project_id, "Мира")
+    field = EntityFieldIn(
+        key="skill",
+        label="Кузнечное дело",
+        field_type=FieldType.NUMBER,
+        value=7,
+        show_on_card=True,
+        visible_to_players=True,
+    )
+    async with await deps.get_session() as session:
+        created = await SqliteEntityStore(session).create(
+            EntityCreate(
+                type="npc", title="Мира", fields=[field], template_id="tmpl_hero"
+            ),
+            project_id,
+        )
 
-    updated = await server.update_entity(project_id, entity_id, title="Мира Кузнец")
+    updated = await server.update_entity(project_id, created.id, title="Мира Кузнец")
     assert updated["title"] == "Мира Кузнец"
     assert updated["type"] == "npc", "an omitted type must not change"
+    assert updated["fields"] == [field.model_dump(mode="json")]
+    assert updated["template_id"] == "tmpl_hero"
+
+
+async def test_replacing_fields_detaches_typed_sheet(mcp_db: None) -> None:
+    project_id = await _project()
+    async with await deps.get_session() as session:
+        created = await SqliteEntityStore(session).create(
+            EntityCreate(
+                type="location",
+                title="Forest",
+                template_id="builtin_location",
+                fields=[
+                    EntityFieldIn(
+                        key="inhabitants", field_type=FieldType.TAG, value=["elves"]
+                    )
+                ],
+            ),
+            project_id,
+        )
+
+    updated = await server.update_entity(
+        project_id, created.id, fields={"inhabitants": "dwarves"}
+    )
+    assert updated["fields"][0]["field_type"] == "text"
+    assert updated["fields"][0]["value"] == "dwarves"
+    assert updated["template_id"] is None
 
 
 # ---------------------------------------------------------------------------
