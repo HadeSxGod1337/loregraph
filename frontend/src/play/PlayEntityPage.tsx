@@ -5,6 +5,7 @@ import { API_URL } from "../api/client";
 import type { EntityField, ProseMirrorDoc } from "../api/types";
 import { RichTextView } from "../components/entity/RichTextView";
 import { usePlayEntity } from "../hooks/usePlay";
+import { fieldLabelFor } from "../lib/fieldLabels";
 import { PlayNotesPanel } from "./PlayNotesPanel";
 
 function fieldPreview(field: EntityField, empty: string): string {
@@ -60,9 +61,9 @@ export function PlayEntityPage() {
 
       {entity.fields.length > 0 && (
         <section className="play-entity-fields">
-          {entity.fields.map((f) => (
-            <div className="field-line" key={f.key}>
-              <span className="k">{f.key}</span>
+          {entity.fields.map((f, i) => (
+            <div className="field-line" key={`${f.key}:${i}`}>
+              <span className="k">{fieldLabelFor(f)}</span>
               {f.field_type === "rich_text" ? (
                 <div className="v v-rich-text">
                   <RichTextView value={f.value as ProseMirrorDoc} />

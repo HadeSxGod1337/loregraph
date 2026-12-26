@@ -5,6 +5,32 @@ import type {
   FieldValue,
 } from "../../api/types";
 
+// Only the saved snapshot has a stable order. Remember each draft row's
+// source across edits, removals and template switches, even for duplicate
+// keys. Object spreads keep this marker, JSON never includes it.
+const sourceIndex = Symbol("sourceIndex");
+type DraftField = EntityField & { [sourceIndex]?: number };
+
+export function editableFields(fields: EntityField[]): DraftField[] {
+  return fields.map((field, index) => ({
+    ...field,
+    visible_to_players: field.visible_to_players ?? false,
+    [sourceIndex]: index,
+  }));
+}
+
+export function savedFieldFor(field: DraftField, saved?: EntityField[]) {
+  const index = field[sourceIndex];
+  return index === undefined ? undefined : saved?.[index];
+}
+
+export function fieldsForSave(fields: DraftField[]): EntityField[] {
+  return fields.map(({ [sourceIndex]: _, ...field }) => ({
+    ...field,
+    visible_to_players: field.visible_to_players ?? false,
+  }));
+}
+
 /** Mirrors EMPTY_FIELD_DEFAULTS in schemas/entity_template.py — the backend
  * rejects a value whose shape does not match its field type, so every type
  * needs its own empty here. Exhaustive on purpose: a `default:` branch is what
@@ -42,8 +68,10 @@ export function applyFieldValue(
   value: FieldValue,
   fieldType: FieldType,
 ): EntityField[] {
-  if (fields.some((f) => f.key === key)) {
-    return fields.map((f) => (f.key === key ? { ...f, value } : f));
+  // Edit the same occurrence that the template's byKey map renders.
+  const target = fields.findLastIndex((field) => field.key === key);
+  if (target >= 0) {
+    return fields.map((field, i) => (i === target ? { ...field, value } : field));
   }
   return [...fields, { key, field_type: fieldType, value, show_on_card: false }];
 }

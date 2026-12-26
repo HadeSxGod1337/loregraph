@@ -1,5 +1,6 @@
 import type { PlayerEntity } from "../api/types";
 import type { PreviewField } from "../components/graph/EntityNode";
+import { fieldLabelFor } from "../lib/fieldLabels";
 
 const MAX_PREVIEW_FIELDS = 3;
 
@@ -12,6 +13,7 @@ export function getPlayPreviewFields(entity: PlayerEntity): PreviewField[] {
     .slice(0, MAX_PREVIEW_FIELDS)
     .map((f) => ({
       key: f.key,
+      label: fieldLabelFor(f),
       value:
         f.field_type === "tag"
           ? (f.value as string[]).join(", ")

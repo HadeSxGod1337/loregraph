@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { EntityField, ProseMirrorDoc } from "../../api/types";
+import { fieldLabelFor } from "../../lib/fieldLabels";
 import { Checkbox } from "../ui/Checkbox";
 import { RichTextField } from "./RichTextField";
 
@@ -10,21 +11,42 @@ const CARD_ELIGIBLE_TYPES = new Set(["text", "number", "boolean", "tag"]);
 
 interface FieldRowProps {
   field: EntityField;
+  templateLabel?: string | null;
   entityId: string | undefined;
   onChange: (field: EntityField) => void;
   onRemove: () => void;
 }
 
-export function FieldRow({ field, entityId, onChange, onRemove }: FieldRowProps) {
+export function FieldRow({ field, templateLabel, entityId, onChange, onRemove }: FieldRowProps) {
   const { t } = useTranslation();
   return (
     <div className="field-row">
-      <input
-        className="field-row-key"
-        value={field.key}
-        placeholder={t("fields.namePlaceholder")}
-        onChange={(e) => onChange({ ...field, key: e.target.value })}
-      />
+      <div className="field-row-key">
+        <label>
+          {t("fields.key")}
+          <input
+            className="field-row-key"
+            value={field.key}
+            onChange={(e) =>
+              onChange({ ...field, key: e.target.value, visible_to_players: undefined })
+            }
+          />
+        </label>
+        <label>
+          {t("fields.label")}
+          <input
+            className="field-row-key"
+            value={field.label ?? ""}
+            placeholder={
+              templateLabel?.trim() || fieldLabelFor({ key: field.key }) || t("fields.namePlaceholder")
+            }
+            onChange={(e) => {
+              const label = e.target.value;
+              onChange({ ...field, label: label.trim() ? label : null });
+            }}
+          />
+        </label>
+      </div>
       <div className="field-row-value">
         {renderValueInput(field, entityId, onChange)}
       </div>
@@ -66,6 +88,7 @@ function renderValueInput(
     case "rich_text":
       return (
         <RichTextField
+          key={field.key}
           value={field.value as ProseMirrorDoc}
           entityId={entityId}
           onChange={(doc) => onChange({ ...field, value: doc })}

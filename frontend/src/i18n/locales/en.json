@@ -183,7 +183,10 @@
     "public": "public",
     "private": "private",
     "noNotes": "No notes yet.",
-    "save": "Save player access"
+    "save": "Save player access",
+    "partial": "Some fields with key {{key}} are visible. Saving unchecked will hide them all.",
+    "selectAll": "Select all",
+    "clearAll": "Clear all"
   },
   "players": {
     "intro": "Invite players to see the cards and board you reveal, and to keep their own notes.",
@@ -383,6 +386,8 @@
   },
   "fields": {
     "namePlaceholder": "field name",
+    "key": "Field key",
+    "label": "Field label",
     "showOnCard": "on card",
     "showOnCardTitle": "Show this field on the graph card",
     "removeTitle": "Remove this field",

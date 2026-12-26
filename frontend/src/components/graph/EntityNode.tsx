@@ -10,6 +10,7 @@ import { useSelectedEntity } from "./SelectedEntityContext";
 
 export interface PreviewField {
   key: string;
+  label: string;
   value: string;
 }
 
@@ -129,9 +130,9 @@ export const EntityNode = memo(function EntityNode({ id, data }: NodeProps) {
         <span className="entity-node-title">{label}</span>
         {previewFields.length > 0 && (
           <div className="entity-node-preview">
-            {previewFields.map((f) => (
-              <span key={f.key} className="entity-node-preview-item">
-                {f.key ? <b>{f.key}: </b> : null}
+            {previewFields.map((f, i) => (
+              <span key={`${f.key}:${i}`} className="entity-node-preview-item">
+                {f.label ? <b>{f.label}: </b> : null}
                 {f.value}
               </span>
             ))}
