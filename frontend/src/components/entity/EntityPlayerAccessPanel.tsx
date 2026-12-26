@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { Entity, ProseMirrorDoc } from "../../api/types";
+import type { Entity, ProseMirrorDoc, TemplateFieldDef } from "../../api/types";
+import { fieldLabelFor } from "../../lib/fieldLabels";
 import { useEntityPlayerNotes, useSetEntityPlayerView } from "../../hooks/useEntity";
 import { Checkbox } from "../ui/Checkbox";
 import { Icon } from "../ui/Icon";
@@ -14,11 +15,29 @@ function isBlankDoc(doc: ProseMirrorDoc | null): boolean {
   return doc === null || JSON.stringify(doc) === JSON.stringify(EMPTY_DOC);
 }
 
-function sortedVisibleKeys(fields: Entity["fields"]): string[] {
-  return fields
-    .filter((f) => f.visible_to_players)
-    .map((f) => f.key)
-    .sort();
+function groupFields(fields: Entity["fields"]) {
+  const groups = new Map<string, Entity["fields"]>();
+  for (const field of fields) {
+    if (!field.key.trim()) continue;
+    const group = groups.get(field.key);
+    if (group) group.push(field);
+    else groups.set(field.key, [field]);
+  }
+  return groups;
+}
+
+// Saving a key grants access to every occurrence, including legacy duplicates.
+function savedVisibility(group: Entity["fields"]): boolean | null {
+  if (group.every((f) => f.visible_to_players)) return true;
+  return group.some((f) => f.visible_to_players) ? null : false;
+}
+
+function sameContent(left: Entity["fields"] | undefined, right: Entity["fields"]) {
+  return left?.length === right.length && left.every((field, i) =>
+    field.field_type === right[i].field_type &&
+    (field.label ?? null) === (right[i].label ?? null) &&
+    JSON.stringify(field.value) === JSON.stringify(right[i].value),
+  );
 }
 
 /** DM controls for limited player access, in one place used by both the entity
@@ -28,70 +47,120 @@ function sortedVisibleKeys(fields: Entity["fields"]): string[] {
 export function EntityPlayerAccessPanel({
   projectId,
   entity,
+  fieldDefs,
   onDirtyChange,
+  savingEntity,
+  submittedFields,
+  onSavingChange,
 }: {
   projectId: string;
   entity: Entity;
+  /** field_defs шаблона — тот же источник подписей, что использует
+   * SheetRenderer наверху листа. Необязателен: сущность без шаблона
+   * падает на словарь из lib/fieldLabels.ts. */
+  fieldDefs?: TemplateFieldDef[];
   /** This panel saves through its own button, on its own schedule — a host
    * page that wants to warn before navigating away with pending edits here
    * (see EntityEditPage's leave-guards) reads that state through this. */
   onDirtyChange?: (dirty: boolean) => void;
+  savingEntity?: boolean;
+  submittedFields?: Entity["fields"];
+  onSavingChange?: (saving: boolean) => void;
 }) {
   const { t } = useTranslation();
   const setPlayerView = useSetEntityPlayerView(projectId, entity.id);
   const notes = useEntityPlayerNotes(projectId, entity.id);
+  const defsByKey = useMemo(() => {
+    const map = new Map<string, TemplateFieldDef>();
+    for (const def of fieldDefs ?? []) map.set(def.key, def);
+    return map;
+  }, [fieldDefs]);
 
   const [revealed, setRevealed] = useState(entity.revealed_to_players);
   const [playerText, setPlayerText] = useState<ProseMirrorDoc>(
     entity.player_text ?? EMPTY_DOC,
   );
-  const [visibleKeys, setVisibleKeys] = useState<Set<string>>(
-    () =>
-      new Set(entity.fields.filter((f) => f.visible_to_players).map((f) => f.key)),
+  const groups = useMemo(() => groupFields(entity.fields), [entity.fields]);
+  const [selection, setSelection] = useState(
+    () => new Map([...groups].map(([key, group]) => [key, savedVisibility(group)])),
   );
 
-  // Follow a server refresh (e.g. after saving elsewhere) so the panel doesn't
-  // keep showing stale toggles.
-  useEffect(() => {
-    setRevealed(entity.revealed_to_players);
-    setPlayerText(entity.player_text ?? EMPTY_DOC);
-    setVisibleKeys(
-      new Set(entity.fields.filter((f) => f.visible_to_players).map((f) => f.key)),
-    );
-  }, [entity]);
-
-  const isDirty = useMemo(() => {
-    if (revealed !== entity.revealed_to_players) return true;
-    if (JSON.stringify(playerText) !== JSON.stringify(entity.player_text ?? EMPTY_DOC)) {
-      return true;
+  // The entity and its player view save independently. Carry edits across
+  // field changes, but follow server updates to untouched permissions.
+  const [previous, setPrevious] = useState(entity);
+  if (previous !== entity) {
+    setPrevious(entity);
+    const switched = previous.id !== entity.id || previous.project_id !== entity.project_id;
+    if (switched || previous.revealed_to_players !== entity.revealed_to_players) {
+      setRevealed(entity.revealed_to_players);
     }
-    const saved = sortedVisibleKeys(entity.fields);
-    const current = [...visibleKeys].sort();
-    return JSON.stringify(current) !== JSON.stringify(saved);
-  }, [entity, revealed, playerText, visibleKeys]);
+    if (switched || JSON.stringify(previous.player_text) !== JSON.stringify(entity.player_text)) {
+      setPlayerText(entity.player_text ?? EMPTY_DOC);
+    }
+    const before = groupFields(switched ? [] : previous.fields);
+    const submitted = submittedFields && groupFields(submittedFields);
+    const next = new Map<string, boolean | null>();
+    for (const [key, group] of groups) {
+      const old = before.get(key);
+      // A grant can follow our own edit, but must never transfer to a
+      // replacement row or an unfamiliar field from another editor.
+      const choice = selection.get(key);
+      const sent = submitted?.get(key);
+      const replaced = sent?.some((field) => field.visible_to_players === undefined);
+      const keepEdit = old && savedVisibility(old) !== choice && (
+        choice === false ||
+        (!replaced && old.length >= group.length &&
+          (sameContent(old, group) || sameContent(sent, group)))
+      );
+      next.set(key, keepEdit && choice !== undefined ? choice : savedVisibility(group));
+    }
+    setSelection(next);
+  }
+
+  const isDirty =
+    revealed !== entity.revealed_to_players ||
+    JSON.stringify(playerText) !== JSON.stringify(entity.player_text ?? EMPTY_DOC) ||
+    [...groups].some(([key, group]) => selection.get(key) !== savedVisibility(group));
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
 
+  useEffect(() => {
+    onSavingChange?.(setPlayerView.isPending);
+  }, [onSavingChange, setPlayerView.isPending]);
+
   function toggleKey(key: string) {
-    setVisibleKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    setSelection((prev) => new Map(prev).set(key, !prev.get(key)));
+  }
+
+  function selectAll(visible: boolean) {
+    setSelection(new Map([...groups.keys()].map((key) => [key, visible])));
   }
 
   function handleSave() {
     setPlayerView.mutate({
       revealed_to_players: revealed,
       player_text: isBlankDoc(playerText) ? null : playerText,
-      visible_field_keys: [...visibleKeys],
+      visible_field_keys: [...groups.keys()].filter((key) => selection.get(key)),
     });
   }
 
-  const fieldKeys = entity.fields.map((f) => f.key).filter(Boolean);
+  const fieldsWithLabels = useMemo(() => {
+    const counts = new Map<string, number>();
+    const rows = [...groups].map(([key, group]) => {
+      const labels = [...new Set(group.map((f) => fieldLabelFor(f, defsByKey)))];
+      const label = labels.join(" / ") + (group.length > 1 ? ` ×${group.length}` : "");
+      const captions = new Set([...labels, label]);
+      for (const text of captions) counts.set(text, (counts.get(text) ?? 0) + 1);
+      return { key, label, captions };
+    });
+    return rows.map(({ key, label, captions }) => ({
+      key,
+      label,
+      hint: [...captions].some((text) => counts.get(text)! > 1) ? key : undefined,
+    }));
+  }, [groups, defsByKey]);
 
   return (
     <details className="player-access-panel">
@@ -123,15 +192,49 @@ export function EntityPlayerAccessPanel({
         />
       </div>
 
-      {fieldKeys.length > 0 && (
+      {groups.size > 0 && (
         <div className="player-access-section">
-          <span className="player-access-label">{t("playerAccess.visibleFields")}</span>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              marginBottom: 4,
+            }}
+          >
+            <span className="player-access-label">
+              {t("playerAccess.visibleFields")}
+            </span>
+            <div style={{ display: "flex", gap: 4 }}>
+              <button
+                type="button"
+                className="button-ghost button-sm"
+                onClick={() => selectAll(true)}
+                disabled={savingEntity || [...selection.values()].every((value) => value === true)}
+              >
+                {t("playerAccess.selectAll")}
+              </button>
+              <button
+                type="button"
+                className="button-ghost button-sm"
+                onClick={() => selectAll(false)}
+                disabled={savingEntity || [...selection.values()].every((value) => value === false)}
+              >
+                {t("playerAccess.clearAll")}
+              </button>
+            </div>
+          </div>
           <ul className="player-access-fields">
-            {fieldKeys.map((key) => (
+            {fieldsWithLabels.map(({ key, label, hint }) => (
               <li key={key}>
                 <Checkbox
-                  label={key}
-                  checked={visibleKeys.has(key)}
+                  label={label}
+                  hint={selection.get(key) === null ? t("playerAccess.partial", { key }) : hint}
+                  aria-label={hint ? `${label} ${hint}` : label}
+                  aria-checked={selection.get(key) === null ? "mixed" : undefined}
+                  checked={selection.get(key) === true}
+                  disabled={savingEntity}
                   onChange={() => toggleKey(key)}
                 />
               </li>
@@ -174,7 +277,7 @@ export function EntityPlayerAccessPanel({
           type="button"
           className="button-primary button-sm"
           onClick={handleSave}
-          disabled={!isDirty || setPlayerView.isPending}
+          disabled={!isDirty || savingEntity || setPlayerView.isPending}
         >
           {t("playerAccess.save")}
         </button>

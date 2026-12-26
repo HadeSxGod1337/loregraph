@@ -14,7 +14,13 @@ import { EntityPlayerAccessPanel } from "../components/entity/EntityPlayerAccess
 import { FieldEditor } from "../components/entity/FieldEditor";
 import { SheetRenderer } from "../components/sheet/SheetRenderer";
 import { TemplateSelect } from "../components/sheet/TemplateSelect";
-import { applyFieldValue, syncTemplateFields } from "../components/sheet/applyTemplate";
+import {
+  applyFieldValue,
+  editableFields,
+  fieldsForSave,
+  savedFieldFor,
+  syncTemplateFields,
+} from "../components/sheet/applyTemplate";
 import { IconPicker } from "../components/entity/IconPicker";
 import { EdgeForm } from "../components/edges/EdgeForm";
 import { EdgeList } from "../components/edges/EdgeList";
@@ -64,21 +70,46 @@ export function EntityEditPage() {
   // below also catch them, without folding them into the main isDirty (which
   // gates the primary Save button and must stay about the fields it saves).
   const [playerAccessDirty, setPlayerAccessDirty] = useState(false);
+  const [savingAccess, setSavingAccess] = useState(false);
+  const [submittedFields, setSubmittedFields] = useState<EntityField[]>();
+  useEffect(() => {
+    if (!updateEntity.isPending) setSubmittedFields(undefined);
+  }, [updateEntity.isPending, entity]);
   const handlePlayerAccessDirty = useCallback((dirty: boolean) => {
     setPlayerAccessDirty(dirty);
   }, []);
 
+  // Access and content save independently. An access-only refresh must
+  // carry the new flags into the next PUT without discarding local edits.
+  const loadedContent = useRef<string | null>(null);
   useEffect(() => {
-    if (entity) {
-      setType(entity.type);
-      setTitle(entity.title);
-      setFields(entity.fields);
-      setTemplateId(entity.template_id);
-      setTemplateAddedKeys([]);
+    if (!entity) {
+      loadedContent.current = null;
+      return;
     }
+    const snapshot = JSON.stringify([
+      entity.id, entity.type, entity.title, entity.template_id,
+      entity.fields.map(({ visible_to_players: _, ...field }) => field),
+    ]);
+    if (snapshot === loadedContent.current) {
+      setFields((draft) => draft.map((field) => {
+        const saved = savedFieldFor(field, entity.fields);
+        if (!saved || saved.key !== field.key) return field;
+        const visible = saved.visible_to_players ?? false;
+        return field.visible_to_players === visible ? field : { ...field, visible_to_players: visible };
+      }));
+      return;
+    }
+    loadedContent.current = snapshot;
+    setType(entity.type);
+    setTitle(entity.title);
+    setFields(editableFields(entity.fields));
+    setTemplateId(entity.template_id);
+    setTemplateAddedKeys([]);
   }, [entity]);
 
   const resolvedTemplate = useTemplateById(projectId!, templateId);
+  const savedTemplate = useTemplateById(projectId!, entity?.template_id);
 
   function handleSelectTemplate(template: EntityTemplate | null) {
     const sync = syncTemplateFields(fields, templateAddedKeys, template);
@@ -100,7 +131,7 @@ export function EntityEditPage() {
           ? {
               type: entity.type,
               title: entity.title,
-              fields: entity.fields,
+              fields: fieldsForSave(entity.fields),
               template_id: entity.template_id,
             }
           : { type: "npc", title: "", fields: [], template_id: null },
@@ -108,7 +139,7 @@ export function EntityEditPage() {
     [entity],
   );
   const isDirty =
-    JSON.stringify({ type, title, fields, template_id: templateId }) !==
+    JSON.stringify({ type, title, fields: fieldsForSave(fields), template_id: templateId }) !==
     savedSnapshot;
   const hasUnsavedWork = isDirty || playerAccessDirty;
 
@@ -133,7 +164,7 @@ export function EntityEditPage() {
   );
 
   function handleSave() {
-    const data = { type, title, fields, template_id: templateId };
+    const data = { type, title, fields: fieldsForSave(fields), template_id: templateId };
     if (isNew) {
       createEntity.mutate(data, {
         onSuccess: async (created) => {
@@ -156,8 +187,16 @@ export function EntityEditPage() {
         },
       });
     } else {
+      setSubmittedFields(fields);
       updateEntity.mutate(data, {
-        onSuccess: () => toast(t("entityEdit.savedToast")),
+        onSuccess: () => {
+          // Rebind new rows only after the access panel has seen which
+          // keys were replaced, even if only their permissions changed.
+          if (fields.some((f) => f.visible_to_players === undefined)) {
+            loadedContent.current = null;
+          }
+          toast(t("entityEdit.savedToast"));
+        },
       });
     }
   }
@@ -286,7 +325,7 @@ export function EntityEditPage() {
         )}
       </section>
 
-      <section id="entity-edit-content" className="entity-edit-section">
+      <section id="entity-edit-content" className="entity-edit-section" inert={saving}>
         <h2 className="entity-edit-section-title">{t("entityEdit.sectionContent")}</h2>
 
         <TemplateSelect
@@ -323,10 +362,17 @@ export function EntityEditPage() {
               fieldDefs={resolvedTemplate.field_defs}
               mode="fill"
               onFieldChange={handleFieldChange}
+              onExtraFieldsChange={setFields}
             />
           </div>
         ) : (
-          <FieldEditor fields={fields} entityId={id} onChange={setFields} />
+          <FieldEditor
+            fields={fields}
+            savedFields={entity?.fields}
+            fieldDefs={resolvedTemplate?.field_defs}
+            entityId={id}
+            onChange={setFields}
+          />
         )}
 
         {!isNew && <CharacterSheetEmbed fields={fields} />}
@@ -353,7 +399,11 @@ export function EntityEditPage() {
           <EntityPlayerAccessPanel
             projectId={projectId!}
             entity={entity}
+            fieldDefs={savedTemplate?.field_defs}
             onDirtyChange={handlePlayerAccessDirty}
+            savingEntity={saving}
+            submittedFields={submittedFields}
+            onSavingChange={setSavingAccess}
           />
         </section>
       )}
@@ -385,7 +435,7 @@ export function EntityEditPage() {
           type="button"
           className="button-primary"
           onClick={handleSave}
-          disabled={!title || saving || (!isNew && !isDirty)}
+          disabled={!title || saving || savingAccess || (!isNew && !isDirty)}
         >
           {saving && <span className="spinner" aria-hidden="true" />}
           {saving ? t("entityEdit.saving") : t("common.save")}

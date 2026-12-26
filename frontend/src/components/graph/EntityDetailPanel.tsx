@@ -13,7 +13,13 @@ import {
 } from "../../hooks/useEntity";
 import { useCreateEdge, useDeleteEdge, useEdgesForEntity } from "../../hooks/useEdgesForEntity";
 import { useTemplateById } from "../../hooks/useTemplates";
-import { applyFieldValue, syncTemplateFields } from "../sheet/applyTemplate";
+import { fieldLabelFor } from "../../lib/fieldLabels";
+import {
+  applyFieldValue,
+  editableFields,
+  fieldsForSave,
+  syncTemplateFields,
+} from "../sheet/applyTemplate";
 import { ExternalSheetEmbed } from "../sheet/ExternalSheetEmbed";
 import { LSS_EMBED } from "../sheet/externalSheet";
 import { SheetModal } from "../sheet/SheetModal";
@@ -92,7 +98,7 @@ export function EntityDetailPanel({
     if (entity) {
       setTitle(entity.title);
       setType(entity.type);
-      setFields(entity.fields);
+      setFields(editableFields(entity.fields));
       setTemplateId(entity.template_id);
       setTemplateAddedKeys([]);
     }
@@ -115,19 +121,22 @@ export function EntityDetailPanel({
   const titleFor = (id: string) => entities?.find((e) => e.id === id)?.title ?? id;
 
   function handleSave() {
-    updateEntity.mutate({ type, title, fields, template_id: templateId });
-    setMode("view");
+    updateEntity.mutate(
+      { type, title, fields: fieldsForSave(fields), template_id: templateId },
+      { onSuccess: () => setMode("view") },
+    );
   }
 
   function quickToggleReveal() {
     if (!entity) return;
     // One-click reveal/hide from the board — the most frequent action at the
-    // table. Keeps the existing player text and field whitelist untouched.
+    // table. A shared key must not expose a hidden duplicate.
+    const hidden = new Set(entity.fields.filter((f) => !f.visible_to_players).map((f) => f.key));
     setPlayerView.mutate({
       revealed_to_players: !entity.revealed_to_players,
       player_text: entity.player_text,
       visible_field_keys: entity.fields
-        .filter((f) => f.visible_to_players)
+        .filter((f) => f.key.trim() && !hidden.has(f.key))
         .map((f) => f.key),
     });
   }
@@ -222,7 +231,7 @@ export function EntityDetailPanel({
                   "icon-button" + (entity.revealed_to_players ? " revealed" : "")
                 }
                 onClick={quickToggleReveal}
-                disabled={setPlayerView.isPending}
+                disabled={setPlayerView.isPending || updateEntity.isPending}
                 aria-label={revealLabel}
                 aria-pressed={entity.revealed_to_players}
               >
@@ -232,7 +241,7 @@ export function EntityDetailPanel({
           </div>
         </div>
 
-        <div className="panel-body">
+        <div className="panel-body" inert={updateEntity.isPending}>
           {entity.icon && (
             <div className="panel-section">
               <img className="portrait" src={API_URL + entity.icon.url} alt="" />
@@ -268,9 +277,9 @@ export function EntityDetailPanel({
                   {fields.length === 0 && (
                     <p className="field-line">{t("entityDetail.noFields")}</p>
                   )}
-                  {fields.map((f) => (
-                    <div className="field-line" key={f.key}>
-                      <span className="k">{f.key}</span>
+                  {fields.map((f, i) => (
+                    <div className="field-line" key={`${f.key}:${i}`}>
+                      <span className="k">{fieldLabelFor(f)}</span>
                       {f.field_type === "rich_text" ? (
                         <div className="v v-rich-text">
                           <RichTextView value={f.value as ProseMirrorDoc} />
@@ -419,7 +428,11 @@ export function EntityDetailPanel({
               )}
 
               <div className="panel-section">
-                <EntityPlayerAccessPanel projectId={projectId} entity={entity} />
+                <EntityPlayerAccessPanel
+                  projectId={projectId}
+                  entity={entity}
+                  fieldDefs={template?.field_defs}
+                />
               </div>
             </>
           ) : (
@@ -447,6 +460,7 @@ export function EntityDetailPanel({
                     layout={template.layout}
                     fieldDefs={template.field_defs}
                     mode="fill"
+                    onExtraFieldsChange={setFields}
                     onFieldChange={(key, value, fieldType) =>
                       setFields((prev) => applyFieldValue(prev, key, value, fieldType))
                     }
@@ -455,7 +469,12 @@ export function EntityDetailPanel({
               ) : (
                 <div className="panel-section">
                   <h3>{t("entityDetail.fields")}</h3>
-                  <FieldEditor fields={fields} entityId={entityId} onChange={setFields} />
+                  <FieldEditor
+                    fields={fields}
+                    savedFields={entity.fields}
+                    entityId={entityId}
+                    onChange={setFields}
+                  />
                 </div>
               )}
               <div className="panel-section">
@@ -475,7 +494,7 @@ export function EntityDetailPanel({
               type="button"
               className="button-primary"
               onClick={handleSave}
-              disabled={!title}
+              disabled={!title || updateEntity.isPending || setPlayerView.isPending}
             >
               {t("common.save")}
             </button>
